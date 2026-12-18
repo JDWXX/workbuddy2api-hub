@@ -57,7 +57,9 @@ def chat_to_response(chat_obj, model, custom_names=None, request_meta=None, name
         })
     for tc in msg.get("tool_calls") or []:
         fn = tc.get("function") or {}
-        call_id = tc.get("id") or app._new_id("call_")
+        call_id = tc.get("id")
+        if not app._valid_tool_call_id(call_id):
+            call_id = app._new_id("call_")
         name = fn.get("name") or ""
         if name and name in custom_names:
             output.append({
@@ -82,11 +84,12 @@ def chat_to_response(chat_obj, model, custom_names=None, request_meta=None, name
         dsml_calls, clean_t = app.parse_dsml_tool_calls(text)
         if dsml_calls:
             for dc in dsml_calls:
+                dsml_id = dc.get("id")
                 output.append({
                     "id": app._new_id("fc_"),
                     "type": "function_call",
                     "status": "completed",
-                    "call_id": dc.get("id") or app._new_id("call_"),
+                    "call_id": dsml_id if app._valid_tool_call_id(dsml_id) else app._new_id("call_"),
                     "name": dc.get("name") or "",
                     "arguments": dc.get("arguments") or "{}",
                 })
@@ -153,6 +156,7 @@ def stream_responses_events(upstream, model, holder):
     finish = "stop"
     usage = None
     tool_calls_map = {}
+    stream_tool_call_ids = {}
     text_buffer = ""
     dsml_tool_calls = []
     saw_done = False
@@ -305,7 +309,7 @@ def stream_responses_events(upstream, model, holder):
                     "id": app._new_id("fc_"),
                     "type": "function_call",
                     "status": "completed",
-                    "call_id": dc.get("id") or app._new_id("call_"),
+                    "call_id": dc.get("id") if app._valid_tool_call_id(dc.get("id")) else app._new_id("call_"),
                     "name": dc.get("name") or "",
                     "arguments": dc.get("arguments") or "{}",
                 }
@@ -479,6 +483,7 @@ def stream_responses_events(upstream, model, holder):
                 holder["usage"] = usage
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            app._normalize_stream_tool_calls(delta, stream_tool_call_ids)
             piece = delta.get("reasoning_content")
             if piece:
                 if reason_index is None:
@@ -514,7 +519,7 @@ def stream_responses_events(upstream, model, holder):
                 if idx not in tool_calls_map:
                     out_idx = len(outputs)
                     outputs.append(None)
-                    c_id = call_id or app._new_id("call_")
+                    c_id = call_id if app._valid_tool_call_id(call_id) else app._new_id("call_")
                     is_custom = bool(fn_name) and fn_name in custom_names
                     entry = {
                         "output_index": out_idx,

@@ -286,6 +286,7 @@ class ChatRoutes:
             leak_filter = app.LeakedToolCallStreamFilter()
             synthesized_calls = False
             pending_finish = None
+            stream_tool_call_ids = {}
             stream_error = False
             stream_error_status = 502
             # 写出缓冲：一个读取块里的事件合成一次 write。
@@ -400,6 +401,7 @@ class ChatRoutes:
                                 maybe.pop("usage", None)
                             for ch in (maybe.get("choices") or []):
                                 delta = ch.get("delta") or {}
+                                app._normalize_stream_tool_calls(delta, stream_tool_call_ids)
                                 if delta.get("reasoning_content"):
                                     streamed_text.append(delta["reasoning_content"])
                                 piece = delta.get("content")

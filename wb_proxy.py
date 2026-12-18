@@ -330,7 +330,8 @@ from wb_classic_catalog import (
     fetch_endpoint_models, initialize as _init_classic_catalog,
 )
 from wb_classic_content import (
-    strip_data_prefix, clean_chunk, _strip_empty_fc, clean_responses_frame, normalize_roles,
+    strip_data_prefix, clean_chunk, _valid_tool_call_id, _normalize_stream_tool_calls,
+    _strip_empty_fc, clean_responses_frame, normalize_roles,
     has_fingerprint, _looks_like_billing_line, _billing_payload_is_metadata,
     sanitize_billing_metadata_prefix, sanitize_message_text, sanitize_text, sanitize_content,
     preserve_request_contract_enabled, sanitize_tools, sanitize_tool_calls, sanitize_messages,

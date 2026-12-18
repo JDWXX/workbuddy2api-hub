@@ -212,6 +212,45 @@ def strip_data_prefix(line):
     return line
 
 
+_TOOL_CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _valid_tool_call_id(cid):
+    return isinstance(cid, str) and bool(_TOOL_CALL_ID_RE.match(cid))
+
+
+def _normalize_stream_tool_calls(delta, active_ids):
+    """Ensure every streamed chat.tool_calls entry carries a valid, stable call_id.
+
+    Strict downstream clients (e.g. Codex / OpenClaw) fail the entire turn on
+    ``field=call_id; reason=invalid`` if the first chunk omits ``id``, emits a
+    malformed ``id`` (colon/space/overlong), or a continuation chunk sends
+    ``id: ""`` / ``null``.
+    """
+    tcs = delta.get("tool_calls")
+    if not isinstance(tcs, list) or not tcs:
+        return
+    for tc in tcs:
+        if not isinstance(tc, dict):
+            continue
+        raw_idx = tc.get("index")
+        idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else len(active_ids)
+        tc["index"] = idx
+        raw_id = tc.get("id")
+        if idx not in active_ids:
+            cid = raw_id if _valid_tool_call_id(raw_id) else app._new_id("call_")
+            active_ids[idx] = cid
+            tc["id"] = cid
+            if not tc.get("type"):
+                tc["type"] = "function"
+        else:
+            if "id" in tc:
+                if not raw_id or not _valid_tool_call_id(raw_id):
+                    tc.pop("id", None)
+                elif raw_id != active_ids[idx]:
+                    tc["id"] = active_ids[idx]
+
+
 def clean_chunk(raw):
     """Drop the empty noise fields the WorkBuddy gateway pads deltas with."""
     try:

@@ -3815,6 +3815,19 @@ class Account(object):
         if self.is_enterprise():
             return {"ok": False, "error": "enterprise accounts do not support checkin"}
         res = self._checkin_upstream()
+        # 签到成功后立刻刷新一次积分余额。签到奖励（国内版 Buddy 加油站 /
+        # 国际版 Buddy AI Check-in Bonus Credits）只有等下一次积分刷新才会出现在
+        # 面板上，而后台刷新器默认 TTL 12 小时、每 30 分钟只刷一个号，手动签完
+        # 看到的仍是旧数字。这里同步拉一次，与每日活跃打卡成功后的做法一致。
+        # 刷新失败不影响签到结果，只是这次面板数字晚点再更新。
+        if isinstance(res, dict) and res.get("ok"):
+            try:
+                cres = self.fetch_credits()
+                if isinstance(cres, dict) and cres.get("ok"):
+                    res = dict(res)
+                    res["credits"] = self.credits
+            except Exception:
+                pass
         wb_activity.record_attempt(self, wb_activity.TASK_CHECKIN, trigger, res)
         return res
 

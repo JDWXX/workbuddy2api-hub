@@ -203,6 +203,7 @@ def aggregate_stream(raw_iter, model, resp_id):
     logical_model = model
     content, reasoning, finish = [], [], "stop"
     tool_calls_map = {}
+    stream_tool_call_ids = {}
     usage = None
     started = time.time()
     first_chunk_at = None
@@ -235,6 +236,7 @@ def aggregate_stream(raw_iter, model, resp_id):
                 usage = u
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            app._normalize_stream_tool_calls(delta, stream_tool_call_ids)
             if delta.get("content"):
                 content.append(delta["content"])
             if delta.get("reasoning_content"):
@@ -249,7 +251,7 @@ def aggregate_stream(raw_iter, model, resp_id):
                 fn_args = fn.get("arguments") or ""
                 if idx not in tool_calls_map:
                     tool_calls_map[idx] = {
-                        "id": call_id or app._new_id("call_"),
+                        "id": call_id if app._valid_tool_call_id(call_id) else app._new_id("call_"),
                         "type": tc.get("type") or "function",
                         "function": {
                             "name": fn_name,
@@ -258,7 +260,8 @@ def aggregate_stream(raw_iter, model, resp_id):
                     }
                 else:
                     entry = tool_calls_map[idx]
-                    if call_id:
+                    if (app._valid_tool_call_id(call_id)
+                            and not app._valid_tool_call_id(entry.get("id"))):
                         entry["id"] = call_id
                     if fn_name:
                         entry["function"]["name"] = (entry["function"]["name"] or "") + fn_name
