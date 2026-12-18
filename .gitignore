@@ -1,0 +1,9 @@
+secrets.local.json
+accounts/
+usage/
+__pycache__/
+*.pyc
+*.bak*
+python/
+bin/
+.env*
