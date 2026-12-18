@@ -518,6 +518,98 @@ def _send_wecom_text(content, log=None):
         return {"errcode": -1, "errmsg": type(exc).__name__}
 
 
+def _wecom_upload_media(file_bytes, filename, log=None):
+    """Upload a temporary media file to the configured WeCom group bot.
+
+    The bot key is parsed from the webhook URL on demand and is never placed in
+    logs or error messages.
+    """
+    if not ACCOUNT_NOTIFY_WEBHOOK:
+        return {"errcode": -1}
+    parts = urllib.parse.urlsplit(ACCOUNT_NOTIFY_WEBHOOK)
+    key = urllib.parse.parse_qs(parts.query).get("key", [""])[0]
+    if not key:
+        if log:
+            log("new-account webhook file upload failed: missing key")
+        return {"errcode": -1, "errmsg": "missing key"}
+    upload_url = "%s://%s/cgi-bin/webhook/upload_media?key=%s&type=file" % (
+        parts.scheme or "https",
+        parts.netloc or "qyapi.weixin.qq.com",
+        urllib.parse.quote(key, safe=""),
+    )
+    boundary = "----wb" + uuid.uuid4().hex
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or "account.json"))
+    body = (
+        ("--%s\r\n" % boundary).encode("utf-8")
+        + ('Content-Disposition: form-data; name="media"; filename="%s"\r\n'
+           % safe_name).encode("utf-8")
+        + b"Content-Type: application/octet-stream\r\n\r\n"
+        + file_bytes
+        + ("\r\n--%s--\r\n" % boundary).encode("utf-8")
+    )
+    req = urllib.request.Request(
+        upload_url, data=body, method="POST",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=%s" % boundary,
+            "Content-Length": str(len(body)),
+        })
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        try:
+            result = json.loads(raw)
+        except Exception:
+            result = {"errcode": -1, "errmsg": "non-json"}
+        return result
+    except Exception as exc:
+        if log:
+            log("new-account webhook file upload failed: %s" % type(exc).__name__)
+        return {"errcode": -1, "errmsg": type(exc).__name__}
+
+
+def _send_wecom_file(file_bytes, filename, log=None):
+    """Send an uploaded file message through the configured WeCom bot."""
+    if not ACCOUNT_NOTIFY_WEBHOOK:
+        return {"errcode": -1}
+    up = _wecom_upload_media(file_bytes, filename, log=log)
+    media_id = str(up.get("media_id") or "")
+    if up.get("errcode") != 0 or not media_id:
+        if log:
+            log("new-account webhook file upload result: errcode=%s" % up.get("errcode"))
+        return {"errcode": up.get("errcode", -1),
+                "errmsg": up.get("errmsg") or "upload failed"}
+    payload = json.dumps(
+        {"msgtype": "file", "file": {"media_id": media_id}},
+        ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        ACCOUNT_NOTIFY_WEBHOOK, data=payload, method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", "replace")
+        try:
+            result = json.loads(body)
+        except Exception:
+            result = {"errcode": -1, "errmsg": "non-json"}
+        if log:
+            log("new-account webhook file: errcode=%s" % result.get("errcode"))
+        return result
+    except Exception as exc:
+        if log:
+            log("new-account webhook file failed: %s" % type(exc).__name__)
+        return {"errcode": -1, "errmsg": type(exc).__name__}
+
+
+def _notify_account_export(account):
+    """Build an importable one-account export document and its filename."""
+    doc = build_export_document([account], include_secrets=True)
+    data = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    uid = re.sub(r"[^A-Za-z0-9_-]", "", str(getattr(account, "uid", "") or ""))[:8]
+    filename = "workbuddy-account-%s-%s.json" % (
+        uid or "account", time.strftime("%Y%m%d-%H%M%S"))
+    return data, filename
+
+
 def _credit_summary(account):
     c = getattr(account, "credits", None)
     if not isinstance(c, dict) or not c:
@@ -668,9 +760,18 @@ def _notify_new_account_login(pool, account, checkin_res):
             "注册邀请：%s" % invite_line,
             "邀请详情：%s" % invite_detail if invite_detail else "",
             prog_line,
+            "账号JSON：见同条通知附带的 JSON 文件（可直接导入面板）",
         ]
         content = "\n".join([ln for ln in lines if ln])
         _send_wecom_text(content, log=pool.log)
+        try:
+            export_bytes, export_name = _notify_account_export(account)
+            _send_wecom_file(export_bytes, export_name, log=pool.log)
+        except Exception as exc:
+            try:
+                pool.log("new-account json notify error: %s" % type(exc).__name__)
+            except Exception:
+                pass
     except Exception as exc:
         try:
             pool.log("new-account notify error: %s" % type(exc).__name__)
