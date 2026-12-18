@@ -714,7 +714,7 @@ def _check_invite_with_retry(pool, new_uid, attempts=3, delay=2.0):
     return last or {"checked": False, "bound": False, "error": "未执行查询"}
 
 
-def _notify_new_account_login(pool, account, checkin_res):
+def _notify_new_account_login(pool, account, checkin_res, is_new_account=True):
     try:
         uid = str(getattr(account, "uid", "") or "")
         if not uid:
@@ -749,7 +749,8 @@ def _notify_new_account_login(pool, account, checkin_res):
             invite.get("valid_invite_count", "?"),
             invite.get("total_credits", 0))
         lines = [
-            "【WorkBuddy 新账号登录通知】",
+            "【WorkBuddy 新账号登录通知】" if is_new_account else "【WorkBuddy 账号重新登录通知】",
+            "账号状态：%s" % ("新账号（首次入池）" if is_new_account else "已存在账号（重新登录，凭证已更新）"),
             "昵称：%s" % (getattr(account, "nickname", "") or uid[:8]),
             "UID：%s" % uid,
             "账号来源：oauth（面板登录添加）",
@@ -6676,10 +6677,15 @@ class AccountPool(object):
             except Exception:
                 checkin_res = {"ok": False, "error": "checkin exception"}
         with self._lock: self.logins.pop(state, None)
-        if is_new_account and realm == "cn" and ACCOUNT_NOTIFY_WEBHOOK:
+        try:
+            self.log("oauth login ok: uid=%s realm=%s new=%s"
+                     % (uid[:8], realm, is_new_account))
+        except Exception:
+            pass
+        if realm == "cn" and ACCOUNT_NOTIFY_WEBHOOK:
             try:
                 _t = threading.Thread(target=_notify_new_account_login,
-                                      args=(self, account, checkin_res),
+                                      args=(self, account, checkin_res, is_new_account),
                                       name="wb-new-account-notify")
                 _t.daemon = True
                 _t.start()
