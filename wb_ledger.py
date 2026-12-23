@@ -537,6 +537,18 @@ def _hybrid_entry(cx, request_id):
     raise sqlite3.IntegrityError("hybrid settlement ID collision")
 
 
+def _hybrid_stamp(stamp, data):
+    # stamp records the transition into hybrid_unresolved. Legacy rows without
+    # it fall back to the intent creation time; unreadable rows count as old.
+    if type(stamp) is int and stamp > 0:
+        return stamp
+    try:
+        ts_ms = json.loads(data).get("ts_ms")
+    except (TypeError, ValueError, AttributeError):
+        return 0
+    return ts_ms * 1_000_000 if type(ts_ms) is int and ts_ms > 0 else 0
+
+
 def _hybrid_replay(data, digest):
     return "already_committed" if data["digest"] == digest else "conflict"
 
@@ -854,6 +866,35 @@ class Ledger:
             with self.connect(True) as cx:
                 cur = cx.execute("DELETE FROM extra WHERE name='hybrid_unresolved'")
                 return int(cur.rowcount or 0)
+
+    def expire_hybrid_unresolved(self, cutoff_ns):
+        """Delete unresolved rows recorded at or before cutoff_ns.
+
+        Returns (cleared, remaining). Rows without a usable timestamp are
+        treated as old so a legacy unresolved entry cannot block forever.
+        """
+        def sweep(cx):
+            rows = cx.execute("SELECT id,data,stamp FROM extra WHERE name='hybrid_unresolved'").fetchall()
+            cleared = 0
+            for idx, data, stamp in rows:
+                if _hybrid_stamp(stamp, data) <= cutoff_ns:
+                    cur = cx.execute("DELETE FROM extra WHERE id=? AND name='hybrid_unresolved'", (idx,))
+                    cleared += int(cur.rowcount or 0)
+            return cleared, len(rows) - cleared
+        if self._hybrid_identity is not None:
+            with self._hybrid_write() as cx:
+                return sweep(cx)
+        with self._hybrid_lock:
+            self._drop_hybrid_writer()
+            with self.connect(True) as cx:
+                return sweep(cx)
+
+    def hybrid_unresolved_newest(self):
+        with self.connect() as cx:
+            rows = cx.execute("SELECT data,stamp FROM extra WHERE name='hybrid_unresolved'").fetchall()
+        if not rows:
+            return 0, 0
+        return len(rows), max(_hybrid_stamp(stamp, data) for data, stamp in rows)
 
     def hybrid_counts(self):
         with self.connect() as cx:

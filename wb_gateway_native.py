@@ -232,11 +232,16 @@ class Lease:
             self.owner.live.pop(self.rid, None)
 
     def abandon(self):
-        self.owner.blocked = True
+        with self.owner.lock:
+            self.owner.blocked = True
         try:
             self.owner.db.hybrid_unresolved(self.rid, self.owner.epoch)
         finally:
             self.release()
+        # Re-assert under the lock after the row is durable: the expiry sweep
+        # may have observed an empty table just before this row appeared.
+        with self.owner.lock:
+            self.owner.blocked = True
 
     def finish(self, msg, digest):
         # After a write fault the only safe retry is the identical terminal

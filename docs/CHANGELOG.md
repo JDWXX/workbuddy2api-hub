@@ -1,5 +1,6 @@
 ## v2.7.9
 
+- **自动核销超时未决账单**：`wb_gateway_supervisor` 启动后台巡检（每 5 秒），对记录时间超过 60 秒的 `hybrid_unresolved` 自动删除并解除原生路由的 `settlement unavailable` 锁定；60 秒内的新未决账单保持不变，同时输出 `[WARN]` 日志记录清理数量。`wb_ledger` 新增按时间阈值的 `expire_hybrid_unresolved()` / `hybrid_unresolved_newest()`，独立模式仅在全部未决账单均已超时才调用 Go `/clear-unresolved`，避免误清新账单。
 - `#179` **小浣熊思考档位适配**：支持官方 `params.raccoon_thinking` 与通用 `reasoning_effort` → `raccoon_thinking_level`（`off`/`low`/`medium`/`high`），并在模型目录与 Go `/v1/models` 元数据中补充支持档位与默认档位，解决无法关闭或调节小浣熊深度思考的问题。
 - `#176` **历史价格时间线定期压缩**：`wb_pricing.compact_timeline()` 在写入与定时巡检时自动将过往日期的价格事件原子压缩为每个模型每日一条快照（保留 `.bak` 备份并通过回放自检），避免长期运行后 `pricing-timeline.jsonl` 体积膨胀。
 - `#174` / `#172` / `#173` **后台线程命名与大跨度 `/usage` 汇总让路**：Linux 下通过 `prctl(PR_SET_NAME)` 同步底层 OS 线程名便于 `top -H` / `ps -L` 定位；大跨度归档汇总加入自适应定时让路（cooperative yield）与阶段进度日志，降低高负载下对请求线程的 GIL 抢占。

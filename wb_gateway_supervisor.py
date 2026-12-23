@@ -33,6 +33,8 @@ PROTOCOL_MAJOR = 1
 PROTOCOL_MINOR = 0
 DEFAULT_READY_TIMEOUT = 15.0
 DEFAULT_DRAIN_TIMEOUT = 30.0
+UNRESOLVED_MAX_AGE = 60.0
+UNRESOLVED_SWEEP_INTERVAL = 5.0
 
 
 def resolve_engine(args, accounts_dir):
@@ -189,6 +191,25 @@ class HybridSupervisor(object):
             except (OSError, subprocess.TimeoutExpired):
                 proc.kill()
                 proc.wait(timeout=3.0)
+
+    def _sweep_unresolved(self):
+        # Auto-clear stale unresolved settlements so an abandoned lease cannot
+        # leave native admission blocked forever. Fresh rows are always kept.
+        failed = False
+        while not self._stop_event.wait(UNRESOLVED_SWEEP_INTERVAL):
+            if not self.control.ready_event.is_set():
+                continue
+            try:
+                cleared = self.control.expire_unresolved(UNRESOLVED_MAX_AGE)
+                if cleared:
+                    self.proxy.log("auto-cleared %d unresolved settlement(s) older than %ds"
+                                   % (cleared, int(UNRESOLVED_MAX_AGE)), level="WARN", tag="system")
+                failed = False
+            except Exception as exc:
+                if not failed:
+                    self.proxy.log("unresolved settlement sweep pending (%s)" % type(exc).__name__,
+                                   level="WARN", tag="system")
+                failed = True
 
     def _clear_internal(self):
         self.proxy._HYBRID_SUPERVISOR = None
@@ -378,6 +399,14 @@ class HybridSupervisor(object):
             cleanup.callback(policy.close)
         wb_go_outbound.bind(self.control)
         cleanup.callback(wb_go_outbound.unbind, self.control)
+        sweeper = threading.Thread(target=self._sweep_unresolved, name="hybrid-unresolved-expiry", daemon=True)
+        sweeper.start()
+
+        def stop_sweeper():
+            self._stop_event.set()
+            sweeper.join(2.0)
+
+        cleanup.callback(stop_sweeper)
         manager = vars(proxy).get("_GATEWAY_MANAGER")
         if manager is not None:
             manager.attach(self.internal_server, self.native_routes)

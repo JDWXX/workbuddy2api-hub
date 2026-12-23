@@ -161,6 +161,37 @@ class GatewayControl:
         store = wb_ledger.store(self.proxy.USAGE_LOG)
         return store.clear_hybrid_unresolved() if store is not None else 0
 
+    def expire_unresolved(self, max_age=60.0):
+        """Auto-clear unresolved settlements older than max_age seconds."""
+        cutoff_ns = time.time_ns() - int(max_age * 1_000_000_000)
+        if self.independent:
+            # Go owns admission state and only offers an all-or-nothing clear.
+            # Delete every row only once the newest unresolved row is expired.
+            import wb_ledger
+            store = wb_ledger.store(self.proxy.USAGE_LOG)
+            if store is None:
+                return 0
+            count, newest = store.hybrid_unresolved_newest()
+            if not count or newest > cutoff_ns:
+                return 0
+            result = self._admin("/clear-unresolved", 5, {"epoch": self.epoch})
+            if result.get("epoch") != self.epoch:
+                raise ValueError("gateway epoch mismatch")
+            return int(result.get("cleared", 0))
+        if self.native:
+            cleared, _ = self.native.db.expire_hybrid_unresolved(cutoff_ns)
+            if cleared:
+                with self.native.lock:
+                    if not self.native.db.hybrid_counts()["unresolved"]:
+                        self.native.blocked = False
+            return cleared
+        import wb_ledger
+        store = wb_ledger.store(self.proxy.USAGE_LOG)
+        if store is None:
+            return 0
+        cleared, _ = store.expire_hybrid_unresolved(cutoff_ns)
+        return cleared
+
     def refresh_account(self, uid):
         if not self.managed_panel:
             raise ValueError("managed panel required")
